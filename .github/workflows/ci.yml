@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [portfolio, master]
+  pull_request:
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      # The suite builds its own rasters, so it needs none of the 5.7 GB of
+      # gitignored data -- which is what lets it run here at all.
+      - name: Test
+        run: pytest
+
+  image:
+    name: Build container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Build only: this proves the Dockerfile is valid on every push. Pushing
+      # the image to a registry belongs to the deploy workflow, once there is
+      # somewhere to deploy to.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

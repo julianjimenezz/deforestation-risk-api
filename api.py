@@ -32,7 +32,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-GOLD = Path(__file__).parent / "data" / "gold"
+# Overridable so the test suite can point at a fixture directory: CI has no
+# data/ (it is gitignored, 5.7 GB) and builds its own small rasters instead.
+GOLD = Path(os.getenv("GOLD_DIR", Path(__file__).parent / "data" / "gold"))
 TABLE = "risk_polygons"
 GRID_SRID = 9377  # MAGNA-SIRGAS / Origen-Nacional, the CRS the model works in
 
@@ -126,7 +128,10 @@ def _parse_bbox(bbox: str) -> tuple[float, float, float, float]:
     try:
         minx, miny, maxx, maxy = (float(p) for p in parts)
     except ValueError:
-        raise HTTPException(status_code=400, detail="bbox values must be numbers")
+        # `from None`: the parse error is noise, the client just sent bad input.
+        raise HTTPException(
+            status_code=400, detail="bbox values must be numbers"
+        ) from None
     if minx >= maxx or miny >= maxy:
         raise HTTPException(status_code=400, detail="bbox min must be below max")
     return minx, miny, maxx, maxy
@@ -206,8 +211,10 @@ def risk_items(
     The `&&` operator is what makes this fast -- it compares bounding boxes
     through the GiST index instead of testing every geometry in the table.
     """
-    engine = _require_db()
+    # Validate the request before checking the backend: a malformed bbox is
+    # the client's problem (400) and must not be reported as an outage (503).
     minx, miny, maxx, maxy = _parse_bbox(bbox)
+    engine = _require_db()
 
     sql = text(
         f"""
@@ -218,7 +225,7 @@ def risk_items(
           AND geom && ST_Transform(
                 ST_MakeEnvelope(:minx, :miny, :maxx, :maxy, 4326), :srid)
         LIMIT :limit
-        """  # noqa: S608 - table name is a module constant, values are bound
+        """  # TABLE is a module constant; every value is a bound parameter.
     )
 
     try:
@@ -236,7 +243,9 @@ def risk_items(
                 },
             ).mappings().all()
     except SQLAlchemyError as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}")
+        raise HTTPException(
+            status_code=503, detail=f"Database unavailable: {exc}"
+        ) from exc
 
     return {
         "type": "FeatureCollection",
@@ -275,14 +284,16 @@ def run_summary(run: str):
         WHERE run = :run
         GROUP BY risk_class, label
         ORDER BY risk_class
-        """  # noqa: S608 - table name is a module constant, values are bound
+        """  # TABLE is a module constant; every value is a bound parameter.
     )
 
     try:
         with engine.connect() as conn:
             rows = conn.execute(sql, {"run": run}).mappings().all()
     except SQLAlchemyError as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}")
+        raise HTTPException(
+            status_code=503, detail=f"Database unavailable: {exc}"
+        ) from exc
 
     if not rows:
         raise HTTPException(

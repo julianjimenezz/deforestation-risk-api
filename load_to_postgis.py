@@ -89,7 +89,8 @@ def load(run: str, path: Path, engine, min_pixels: int = 0) -> int:
 
     with engine.begin() as conn:
         conn.execute(
-            text(f"DELETE FROM {TABLE} WHERE run = :run"),  # noqa: S608 - fixed table
+            # TABLE is a module constant and run is bound, not interpolated.
+            text(f"DELETE FROM {TABLE} WHERE run = :run"),
             {"run": run},
         )
 
@@ -122,7 +123,10 @@ def ensure_schema(engine) -> None:
             )
         )
         conn.execute(
-            text(f"CREATE INDEX IF NOT EXISTS {TABLE}_geom_idx ON {TABLE} USING GIST (geom)")
+            text(
+                f"CREATE INDEX IF NOT EXISTS {TABLE}_geom_idx "
+                f"ON {TABLE} USING GIST (geom)"
+            )
         )
         conn.execute(
             text(f"CREATE INDEX IF NOT EXISTS {TABLE}_run_idx ON {TABLE} (run)")

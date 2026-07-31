@@ -1,5 +1,7 @@
 # Deforestation Risk API
 
+[![CI](https://github.com/julianjimenezz/deforestation-risk-api/actions/workflows/ci.yml/badge.svg?branch=portfolio)](https://github.com/julianjimenezz/deforestation-risk-api/actions/workflows/ci.yml)
+
 A production-oriented geospatial service that turns a deforestation risk model
 into queryable infrastructure. Instead of shipping several-hundred-MB GeoTIFFs
 and requiring QGIS on the other end, clients query a coordinate over HTTP and
@@ -117,13 +119,13 @@ percentile-based cutoffs would not allow.
 This branch tracks the engineering work of turning the model into a service.
 
 - [x] FastAPI service with filesystem-driven run discovery
-- [ ] Vectorise risk classes into PostGIS with a GiST index
-- [ ] OGC API – Features conformant collection endpoint
-- [ ] `docker-compose` for local development
-- [ ] `pytest` suite and GitHub Actions CI
+- [x] Vectorise risk classes into PostGIS with a GiST index
+- [x] Bounding-box endpoint shaped like OGC API – Features
+- [x] `Dockerfile` and `docker-compose` for local development
+- [x] `pytest` suite and GitHub Actions CI
 - [ ] Cloud-Optimized GeoTIFFs on S3, read via `/vsis3/`
 - [ ] Load testing, with p95 latency documented
-- [ ] Containerised deployment
+- [ ] Continuous deployment to a hosted environment
 
 ## Stack
 
