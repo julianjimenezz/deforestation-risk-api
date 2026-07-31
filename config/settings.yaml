@@ -1,0 +1,348 @@
+# =============================================================================
+# MODELO_LOGISTICO - Configuracion general
+# =============================================================================
+# Todas las rutas son relativas a la raiz del proyecto (MODELO_LOGISTICO/).
+
+proyecto:
+  # CRS estandar de trabajo del repo: MAGNA-SIRGAS / Origen-Nacional (metros).
+  crs: "EPSG:9377"
+  # CRS que se asume cuando un raster de origen no declara el suyo.
+  crs_origen_por_defecto: "EPSG:3116"
+
+# -----------------------------------------------------------------------------
+# Area de estudio (.shp) -> define el extent de procesamiento
+# -----------------------------------------------------------------------------
+area:
+  # Cambia esta ruta para procesar otra area. Acepta .shp, .gpkg, .geojson...
+  path: 'C:\Users\julia\Documents\LATIN_CHECKOUT\CDA_ref\area_referencia_VAPUES.shp'
+  # Solo para formatos multi-capa (gpkg). Para .shp dejar en null.
+  layer: null
+  # Colchon en metros que se suma al extent exacto del shapefile.
+  buffer_m: 5000
+  # Tamano de pixel de salida, en metros (los insumos SMByC son ~30 m).
+  resolucion_m: 30
+  # Ajusta el extent a multiplos exactos de la resolucion (grilla limpia).
+  snap_grid: true
+
+# -----------------------------------------------------------------------------
+# Periodo a acumular (inclusivo). El año es el que trae el nombre del zip.
+# -----------------------------------------------------------------------------
+periodo:
+  inicio: 2012
+  fin: 2022
+
+# -----------------------------------------------------------------------------
+# Insumos bronze: rasters de cambio de superficie (SMByC-IDEAM)
+# -----------------------------------------------------------------------------
+bronze:
+  cambio_superficie_dir: "data/bronze/cambio_superficie"
+  patron_zip: "*.zip"
+  # "Cambio_2012.zip" -> split("_")[1] == "2012"
+  indice_anio_en_nombre: 1
+  # Extensiones validas del raster dentro del zip (ignora .rrd, .txt, ...).
+  extensiones_raster: [".tif", ".img"]
+  # Codigo de la leyenda que representa deforestacion.
+  valor_deforestacion: 2
+
+# -----------------------------------------------------------------------------
+# Insumos bronze: red hidrica (OSM/HDX) -> pipeline rivers.py
+# -----------------------------------------------------------------------------
+rios:
+  path: "data/bronze/rios/rios.shp"
+  layer: null
+  # tipo_salida: distancia => raster continuo de distancia (m) al rio mas cercano.
+  #              binario   => buffer 0/1 de buffer_m metros.
+  tipo_salida: distancia
+  buffer_m: 5000              # solo si tipo_salida = binario
+  margen_distancia_m: 10000   # solo si tipo_salida = distancia (busca por fuera del recuadro)
+  # Filtro opcional por atributo. Con filtro_campo definido y filtro_valores en
+  # null, el log lista los valores disponibles sin descartar nada.
+  # Ej: filtro_campo: "waterway" / filtro_valores: ["river", "stream"]
+  filtro_campo: null
+  filtro_valores: null
+  # true => pinta toda celda tocada por el poligono (solo modo binario).
+  all_touched: false
+  # Salida: silver.dir / subdir / salida
+  subdir: "rios"
+  salida: "rios_distancia.tif"
+
+# -----------------------------------------------------------------------------
+# Insumos bronze: red vial (IGAC) -> pipeline roads.py
+# -----------------------------------------------------------------------------
+vias:
+  path: "data/bronze/vias/vias.shp"
+  layer: null
+  tipo_salida: distancia
+  buffer_m: 5000
+  margen_distancia_m: 10000
+  # La capa IGAC trae TIPO_VIA con codigos 1..8 (1-2 = principales, 6-7 = menores).
+  # Ej: filtro_campo: "TIPO_VIA" / filtro_valores: [1, 2, 3]
+  filtro_campo: null
+  filtro_valores: null
+  all_touched: false
+  subdir: "vias"
+  salida: "vias_distancia.tif"
+
+# -----------------------------------------------------------------------------
+# Insumos bronze: cultivos de coca (grilla de densidad UNODC/SIMCI) -> coca.py
+# -----------------------------------------------------------------------------
+# coca.geojson es una grilla que cubre todo el territorio; cada celda trae el
+# area sembrada (ha) por año. Se bufferizan SOLO las celdas con coca en el
+# periodo, no todas (bufferizar todas cubriria el territorio entero).
+coca:
+  path: "data/bronze/cultivo_coca/coca.geojson"
+  layer: null
+  # distancia => distancia (m) a la celda de coca con presencia mas cercana.
+  tipo_salida: distancia
+  buffer_m: 5000
+  margen_distancia_m: 10000
+  # Celdas con area de coca > umbral_ha dentro de este periodo (inclusive).
+  # null => usa el mismo periodo del modelo (seccion periodo:).
+  periodo: [2012, 2022]
+  umbral_ha: 0            # > 0 ha => hubo cultivo en la celda
+  all_touched: false
+  subdir: "coca"
+  salida: "coca_distancia.tif"
+
+# -----------------------------------------------------------------------------
+# Insumos bronze: mineria ilegal (puntos) -> pipeline mining.py
+# -----------------------------------------------------------------------------
+mineria:
+  path: "data/bronze/mineria/mineria_ilegal.geojson"
+  layer: null
+  tipo_salida: distancia
+  buffer_m: 15000
+  # Minas dispersas: margen amplio para no sobreestimar distancias en el borde.
+  margen_distancia_m: 20000
+  # Si no hay puntos de mineria en el extent de inferencia, predict.py rellena
+  # esta feature con una distancia alta constante en vez de fallar.
+  valor_si_sin_geometrias: 1000000
+  # Filtro opcional. Ej: filtro_campo: "situacion" / filtro_valores: ["activo"]
+  filtro_campo: null
+  filtro_valores: null
+  all_touched: false
+  subdir: "mineria"
+  salida: "mineria_distancia.tif"
+
+# -----------------------------------------------------------------------------
+# Insumos bronze: centros poblados (puntos, IGAC 100k) -> pipeline towns.py
+# -----------------------------------------------------------------------------
+# La capa es el gazetteer "Administrativo_P" del IGAC: 34.780 puntos de nombres
+# geograficos. NO todos son lugares poblados -- mezcla asentamientos (vereda,
+# caserio, comunidad, corregimiento, barrio) con etiquetas que solo nombran una
+# region o entidad (Departamento, Republica, Parque Nacional, Region, Selva).
+# Por eso se filtra por CODIGO_NOM; sin el filtro, un punto "Republica de Brasil"
+# en la frontera contaria como centro poblado.
+#
+# Es un .parquet (geoparquet): lo lee geopandas.read_parquet, no OGR.
+centros_poblados:
+  path: "data/bronze/centros_poblados/centros_poblados.parquet"
+  layer: null
+  tipo_salida: distancia
+  buffer_m: 5000
+  # Puntos dispersos: margen amplio, como en mineria.
+  margen_distancia_m: 20000
+  filtro_campo: "CODIGO_NOM"
+  # Codigos que SI son un sitio donde vive gente. Los valores son texto, no numero.
+  #   8301 Area metropolitana  8303 Barrio            8304 Cabecera municipal
+  #   8305 Caserio             8306 Consejo comunit.  8307 Corregimiento
+  #   8308 Corregimiento dep.  8311 Localidad         8312 Municipio
+  #   8316 Comunidad/ranch.    8319 Comunidad ind.    8320 Resguardo/predio
+  #   8322 Vereda              8323 Inspeccion pol.   8324 Capital
+  #   8326 Centro poblado      8327 Sector            8328 Comuna
+  #   8329 Petrolera/sitio
+  # Quedan FUERA (nombran una region, no un poblado):
+  #   8302 Selva   8309 Departamento   8313 Parque arqueologico
+  #   8314 Parque Nacional Natural     8317 Republica
+  #   8318 Reserva indigena            8321 Santuario   8325 Region
+  filtro_valores: ["8301", "8303", "8304", "8305", "8306", "8307", "8308",
+                   "8311", "8312", "8316", "8319", "8320", "8322", "8323",
+                   "8324", "8326", "8327", "8328", "8329"]
+  all_touched: false
+  subdir: "centros_poblados"
+  salida: "centros_poblados_distancia.tif"
+
+# -----------------------------------------------------------------------------
+# Insumo bronze: pendiente (grados, 90 m, EPSG:4326) -> pipeline slope.py
+# -----------------------------------------------------------------------------
+pendiente:
+  path: "data/bronze/pendiente/slope_oriente_colombia_90m.tif"
+  # continuo => pendiente en grados (float).  binario => 1 si > umbral_grados.
+  tipo_salida: continuo
+  umbral_grados: 15          # solo si tipo_salida = binario
+  subdir: "pendiente"
+  salida: "pendiente_grados.tif"
+
+# -----------------------------------------------------------------------------
+# Salida silver: cada pipeline escribe en su propia subcarpeta
+#   data/silver/deforestacion/  <- historic_def.py
+#   data/silver/rios/           <- rivers.py
+#   data/silver/vias/           <- roads.py
+#   data/silver/coca/           <- coca.py
+#   data/silver/mineria/        <- mining.py
+#   data/silver/pendiente/      <- slope.py
+# -----------------------------------------------------------------------------
+silver:
+  dir: "data/silver"
+  compresion: "DEFLATE"
+  # null => sin nodata; los rasters quedan binarios 0/1 en todo el recuadro.
+  nodata: null
+
+deforestacion:
+  subdir: "deforestacion"
+  # {inicio} y {fin} se reemplazan con el periodo efectivamente procesado.
+  salida: "deforestacion_acumulada_{inicio}_{fin}.tif"
+
+# -----------------------------------------------------------------------------
+# Salida gold: productos del modelo (stack, tabla, mapa de probabilidad)
+# -----------------------------------------------------------------------------
+gold:
+  dir: "data/gold"
+  stack: "stack_features.tif"                    # multibanda continuo (1 banda por feature)
+  tabla_entrenamiento: "tabla_entrenamiento.parquet"
+  # {nombre} se reemplaza con inferencia.nombre (o --nombre). Quitar el {nombre}
+  # de una plantilla hace que todas las corridas escriban el mismo archivo.
+  probabilidad: "probabilidad_deforestacion_{nombre}.tif"
+  # Misma informacion que 'probabilidad' pero dividida por la prevalencia real:
+  # 1 = riesgo promedio del territorio, 3 = el triple, 0.5 = la mitad.
+  # Solo se escribe si el modelo trae calibracion.
+  riesgo_relativo: "riesgo_relativo_{nombre}.tif"
+  reporte: "reporte_metricas.json"
+
+# -----------------------------------------------------------------------------
+# Clases de riesgo cruzadas con bosque -> clasificar_riesgo.py
+# -----------------------------------------------------------------------------
+clases_riesgo:
+  # Cortes sobre el RIESGO RELATIVO (1 = riesgo promedio del territorio).
+  # N cortes => N+1 clases, numeradas 1..N+1 en el raster de salida.
+  cortes: [0.5, 1, 2, 3, 5]
+  nombres: ["muy bajo", "bajo", "moderado", "alto", "muy alto", "critico"]
+  # Año del mapa de bosque con el que se cruza (zip de bronze/cambio_superficie).
+  # Se puede sobrescribir con --anio.
+  anio_bosque: 2023
+  # Codigos SMByC que cuentan como bosque. Leyenda:
+  #   1 Bosque estable | 2 Deforestacion | 3 Sin informacion
+  #   4 Regeneracion   | 5 No bosque estable
+  # [1] = solo bosque estable. [1, 4] = tambien la regeneracion.
+  valores_bosque: [1]
+  # {nombre} = inferencia.nombre, {anio} = el año efectivamente cruzado.
+  # Se escribe en gold.dir.
+  salida: "clases_riesgo_{nombre}_bosque_{anio}.tif"
+  # Reporte de hectareas por clase, al lado del raster. Mismas plantillas.
+  # Ponlo en null si no lo quieres.
+  reporte: "reporte_clases_{nombre}_bosque_{anio}.xlsx"
+
+# -----------------------------------------------------------------------------
+# Modelo de regresion logistica
+# -----------------------------------------------------------------------------
+modelo:
+  # Variable respuesta: raster binario de deforestacion (data/silver/deforestacion).
+  target: "deforestacion"
+  # Predictores continuos, EN ORDEN. El orden se congela en el modelo y define
+  # las bandas del stack y las columnas de la tabla.
+  #
+  # 'mineria' quedo FUERA a proposito: en VAPUES el modelo le aprendio un
+  # coeficiente positivo (mas deforestacion al ALEJARSE de las minas), que es una
+  # correlacion espuria del area de entrenamiento. Al inferir en zonas sin minas
+  # cerca, esa variable se extrapola fuera del rango visto y satura el mapa en 1.
+  # El pipeline mining.py sigue disponible; para volver a incluirla, agregala aqui
+  # y revisa que el area de inferencia caiga dentro del rango de entrenamiento.
+  features: ["rios", "vias", "coca", "centros_poblados", "pendiente"]
+  # Solo se entrena con pixeles cuyo centro cae DENTRO de este poligono
+  # (no todo el recuadro; descarta el anillo de buffer y las esquinas).
+  area_entrenamiento_path: 'C:\Users\julia\Documents\LATIN_CHECKOUT\CDA_ref\area_referencia_VAPUES.shp'
+  muestreo:
+    # Diseno balanceado por ratio. La deforestacion es ~1.5% del poligono, asi
+    # que se muestrean ambas clases a tamanos comparables (buena discriminacion).
+    n_deforestado: null       # null => todos los pixeles deforestados del poligono
+    neg_por_pos: 1.0          # no-deforestados = neg_por_pos * (# deforestados)
+    semilla: 42
+  validacion:
+    # Holdout por bloques espaciales (no aleatorio): reparte bloques de bloque_km
+    # a train/test para no inflar las metricas por autocorrelacion espacial.
+    bloque_km: 10
+    test_fraccion: 0.3
+    semilla: 42
+  hiperparametros:
+    class_weight: "balanced"    # compensa el desbalance 97/3
+    max_iter: 1000
+  # Artefactos del modelo entrenado.
+  dir: "models"
+  archivo: "modelo_logistico.joblib"
+  metadata: "metadata.json"
+
+# -----------------------------------------------------------------------------
+# Modelo ALTERNATIVO: Random Forest -> train_rf.py
+# -----------------------------------------------------------------------------
+# Es opcional y no reemplaza al logistico: usa la MISMA tabla, las mismas
+# features y el mismo holdout espacial, pero escribe sus propios artefactos.
+# Se usa con  predict.py --modelo rf  y  clasificar_riesgo.py --modelo rf,
+# que ademas le ponen el sufijo '_rf' a las salidas gold para no pisarlas.
+#
+# Todo lo que no este aqui (features, muestreo, validacion, area) se hereda de
+# la seccion 'modelo', asi los dos modelos son comparables por construccion.
+modelo_rf:
+  archivo: "modelo_rf.joblib"
+  metadata: "metadata_rf.json"
+  reporte: "reporte_metricas_rf.json"
+  hiperparametros:
+    n_estimators: 200
+    # null => arboles hasta agotar; se controla la profundidad con min_samples_leaf.
+    max_depth: null
+    # Hojas grandes: evita que el bosque devuelva probabilidades 0/1 exactas,
+    # que romperian la correccion de prevalencia (ver nota en train_rf.py).
+    min_samples_leaf: 100
+    max_features: "sqrt"
+    class_weight: "balanced"
+    n_jobs: -1
+    random_state: 42
+
+# -----------------------------------------------------------------------------
+# Inferencia: poligono sobre el que predecir. Cambialo para inferir en otra zona.
+# La resolucion, el CRS, los buffers y umbrales se HEREDAN de la config de arriba
+# (deben coincidir con el entrenamiento; por eso no se repiten aqui).
+# -----------------------------------------------------------------------------
+inferencia:
+  area_path: 'C:/Users/julia/Documents/LATIN_CHECKOUT/PROYECTO_ACAZUNIP/AREA_PROYECTO/pitugugcajude_9377.shp'
+  layer: null
+  # Etiqueta con la que se nombran las salidas gold de esta corrida: reemplaza
+  # {nombre} en gold.probabilidad, gold.riesgo_relativo y clases_riesgo.salida.
+  # Sirve para que dos areas convivan en gold sin pisarse.
+  # null => se usa el nombre del archivo de area_path. Se sobrescribe con --nombre.
+  nombre: "pitu"
+
+  # ---------------------------------------------------------------------------
+  # Excepciones por area. Se aplica UNICAMENTE el bloque cuya clave coincide con
+  # 'nombre'; las demas areas no se enteran. Solo afecta a la inferencia: ni el
+  # entrenamiento ni el modelo guardado se tocan.
+  #
+  # El caso tipico es 'margen_distancia_m'. Ese parametro NO define la variable,
+  # solo dice cuan lejos del recuadro se buscan geometrias para medir distancia.
+  # Si queda corto el resultado es una distancia mal medida -- o ninguna
+  # geometria y el pipeline falla. Ampliarlo acerca el valor a la verdad; el
+  # costo es que la transformada de distancia corre sobre una grilla mas grande.
+  #
+  # OJO: sobrescribir cualquier OTRA clave (tipo_salida, filtro_*, umbral_*,
+  # periodo) SI cambia la definicion de la variable y rompe la comparabilidad con
+  # el entrenamiento. predict.py lo avisa con WARNING; el margen no.
+  # ---------------------------------------------------------------------------
+  overrides:
+    azirpa:
+      # AZIRPA no tiene vias dentro ni cerca: la mas cercana esta a 38.2 km del
+      # poligono, asi que con el margen de 10 km no se encontraba NINGUNA
+      # geometria y la feature no se podia construir.
+      # Con 120 km se miden las distancias reales (38 - 103 km), que caen dentro
+      # del rango que el modelo vio en entrenamiento (0 - 131.6 km): 0% de los
+      # pixeles extrapola. No se inventa ningun valor.
+      # Costo: la grilla del EDT pasa a ~127 M px (~1 GB).
+      vias:
+        margen_distancia_m: 120000
+
+# -----------------------------------------------------------------------------
+# Procesamiento
+# -----------------------------------------------------------------------------
+procesamiento:
+  # Datos categoricos: NO cambiar a bilinear/cubic.
+  remuestreo: "nearest"
+  # Filas por bloque al leer/reproyectar (controla el pico de memoria).
+  block_rows: 2048

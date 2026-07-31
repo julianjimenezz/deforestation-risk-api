@@ -1,0 +1,25 @@
+# Datos: 5.5 GB. Nunca van al repositorio.
+data/
+models/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Secretos y configuracion local
+.env
+*.env
+!.env.example
+
+# Editores / SO
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# QGIS
+*.qgz~
+*.aux.xml

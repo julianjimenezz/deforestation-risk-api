@@ -1,0 +1,13 @@
+# API
+fastapi==0.141.1
+uvicorn[standard]==0.52.0
+
+# Geoespacial
+rasterio==1.4.3
+pyproj==3.7.2
+geopandas==1.0.1
+shapely==2.1.2
+
+# Base
+numpy==2.1.3
+pandas==2.2.3
