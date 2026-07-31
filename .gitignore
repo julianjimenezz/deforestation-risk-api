@@ -2,6 +2,9 @@
 data/
 models/
 
+# Notas personales, no van al repo publico.
+GUIA_PERSONAL.md
+
 # Python
 __pycache__/
 *.py[cod]
