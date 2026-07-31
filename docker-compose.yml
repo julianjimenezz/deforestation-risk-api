@@ -1,0 +1,38 @@
+services:
+  db:
+    # postgis/postgis ships the extension precompiled; the plain postgres
+    # image would need it built from source.
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: risk
+      POSTGRES_USER: risk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devonly}
+    volumes:
+      # Named volume: the data survives `docker compose down`.
+      - pgdata:/var/lib/postgresql/data
+      # Anything here runs once, on first initialisation of an empty database.
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U risk -d risk"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://risk:${POSTGRES_PASSWORD:-devonly}@db:5432/risk
+    volumes:
+      # Rasters stay on the host; only the API reads them. Read-only mount.
+      - ./data/gold:/app/data/gold:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        # Wait for the healthcheck, not just for the container to exist.
+        condition: service_healthy
+
+volumes:
+  pgdata:

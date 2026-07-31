@@ -5,17 +5,36 @@ Serves the model outputs in `data/gold/` over HTTP: instead of opening a
 several-hundred-MB GeoTIFF in QGIS, any client can query the risk class of a
 coordinate and get an answer in milliseconds.
 
+Two backends, on purpose:
+
+  * point queries read the classified raster directly through rasterio
+  * area queries read polygons from PostGIS, where a GiST index makes bbox
+    lookups fast and the data can be served as OGC API - Features
+
+The database is optional. Without DATABASE_URL the raster endpoints work
+exactly the same and the PostGIS ones report 503.
+
     uvicorn api:app --reload
     -> http://localhost:8000/docs
 """
 
+from __future__ import annotations
+
+import json
+import os
+from functools import lru_cache
 from pathlib import Path
 
 import rasterio
 from fastapi import FastAPI, HTTPException, Query
 from pyproj import Transformer
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 GOLD = Path(__file__).parent / "data" / "gold"
+TABLE = "risk_polygons"
+GRID_SRID = 9377  # MAGNA-SIRGAS / Origen-Nacional, the CRS the model works in
 
 # Legend written by clasificar_riesgo.py.
 # 0 is nodata: either outside the study polygon or not forest in the base year.
@@ -32,14 +51,18 @@ CLASS_NAMES = {
 app = FastAPI(
     title="Deforestation Risk API",
     description=(
-        "Point queries against deforestation risk classes produced by a "
-        "logistic regression / random forest model trained on VAPUES "
-        "(Colombian Amazon, 2012-2022 forest change). Risk is relative to the "
-        "reference territory: 1x = average risk, 3x = three times the average."
+        "Queries against deforestation risk classes produced by a logistic "
+        "regression / random forest model trained on VAPUES (Colombian "
+        "Amazon, 2012-2022 forest change). Risk is relative to the reference "
+        "territory: 1x = average risk, 3x = three times the average."
     ),
-    version="0.1.0",
+    version="0.2.0",
 )
 
+
+# --------------------------------------------------------------------------
+# Raster backend
+# --------------------------------------------------------------------------
 
 def _discover_runs() -> dict[str, Path]:
     """Find available model runs from the filenames in `data/gold/`.
@@ -67,6 +90,51 @@ _TRANSFORMERS = {
     for name, src in _DATASETS.items()
 }
 
+
+# --------------------------------------------------------------------------
+# Database backend (optional)
+# --------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def _engine() -> Engine | None:
+    """Build the SQLAlchemy engine once, or None if no DATABASE_URL is set.
+
+    Lazy on purpose: the service must start and serve raster queries even when
+    there is no database around, which is what makes local development and the
+    container healthcheck independent of Postgres being up.
+    """
+    url = os.getenv("DATABASE_URL")
+    return create_engine(url, pool_pre_ping=True) if url else None
+
+
+def _require_db() -> Engine:
+    engine = _engine()
+    if engine is None:
+        raise HTTPException(
+            status_code=503,
+            detail="No database configured. Set DATABASE_URL to enable this endpoint.",
+        )
+    return engine
+
+
+def _parse_bbox(bbox: str) -> tuple[float, float, float, float]:
+    parts = bbox.split(",")
+    if len(parts) != 4:
+        raise HTTPException(
+            status_code=400, detail="bbox must be 'minLon,minLat,maxLon,maxLat'"
+        )
+    try:
+        minx, miny, maxx, maxy = (float(p) for p in parts)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bbox values must be numbers")
+    if minx >= maxx or miny >= maxy:
+        raise HTTPException(status_code=400, detail="bbox min must be below max")
+    return minx, miny, maxx, maxy
+
+
+# --------------------------------------------------------------------------
+# Endpoints
+# --------------------------------------------------------------------------
 
 @app.get("/runs", summary="List available model runs")
 def list_runs():
@@ -124,6 +192,134 @@ def risk_at_point(
     }
 
 
+@app.get("/collections/risk/items", summary="Risk polygons in a bounding box")
+def risk_items(
+    run: str = Query(..., description="Run id, e.g. pitu_rf_2023"),
+    bbox: str = Query(..., description="minLon,minLat,maxLon,maxLat in WGS84"),
+    limit: int = Query(500, ge=1, le=10000),
+):
+    """Risk polygons intersecting a bounding box, as a GeoJSON FeatureCollection.
+
+    Follows the shape of OGC API - Features: a `bbox` in CRS84, a `limit`, and
+    geometries returned in WGS84 regardless of the storage CRS.
+
+    The `&&` operator is what makes this fast -- it compares bounding boxes
+    through the GiST index instead of testing every geometry in the table.
+    """
+    engine = _require_db()
+    minx, miny, maxx, maxy = _parse_bbox(bbox)
+
+    sql = text(
+        f"""
+        SELECT id, run, risk_class, label,
+               ST_AsGeoJSON(ST_Transform(geom, 4326)) AS geometry
+        FROM {TABLE}
+        WHERE run = :run
+          AND geom && ST_Transform(
+                ST_MakeEnvelope(:minx, :miny, :maxx, :maxy, 4326), :srid)
+        LIMIT :limit
+        """  # noqa: S608 - table name is a module constant, values are bound
+    )
+
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                sql,
+                {
+                    "run": run,
+                    "minx": minx,
+                    "miny": miny,
+                    "maxx": maxx,
+                    "maxy": maxy,
+                    "srid": GRID_SRID,
+                    "limit": limit,
+                },
+            ).mappings().all()
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}")
+
+    return {
+        "type": "FeatureCollection",
+        "numberReturned": len(rows),
+        "features": [
+            {
+                "type": "Feature",
+                "id": row["id"],
+                "geometry": json.loads(row["geometry"]),
+                "properties": {
+                    "run": row["run"],
+                    "class": row["risk_class"],
+                    "label": row["label"],
+                },
+            }
+            for row in rows
+        ],
+    }
+
+
+@app.get("/runs/{run}/summary", summary="Area by risk class")
+def run_summary(run: str):
+    """Hectares and polygon count per risk class, computed in the database.
+
+    ST_Area runs on the projected geometry, so the result is in square metres
+    without any client-side reprojection.
+    """
+    engine = _require_db()
+
+    sql = text(
+        f"""
+        SELECT risk_class, label,
+               COUNT(*)                AS polygons,
+               SUM(ST_Area(geom)) / 10000.0 AS hectares
+        FROM {TABLE}
+        WHERE run = :run
+        GROUP BY risk_class, label
+        ORDER BY risk_class
+        """  # noqa: S608 - table name is a module constant, values are bound
+    )
+
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(sql, {"run": run}).mappings().all()
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}")
+
+    if not rows:
+        raise HTTPException(
+            status_code=404, detail=f"No polygons loaded for run '{run}'"
+        )
+
+    classes = [
+        {
+            "class": row["risk_class"],
+            "label": row["label"],
+            "polygons": row["polygons"],
+            "hectares": round(float(row["hectares"]), 2),
+        }
+        for row in rows
+    ]
+    return {
+        "run": run,
+        "total_hectares": round(sum(c["hectares"] for c in classes), 2),
+        "classes": classes,
+    }
+
+
 @app.get("/health", summary="Service health")
 def health():
-    return {"status": "ok", "runs_loaded": len(_DATASETS)}
+    """Liveness plus which backends are actually available."""
+    database = "not configured"
+    engine = _engine()
+    if engine is not None:
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            database = "ok"
+        except SQLAlchemyError:
+            database = "unreachable"
+
+    return {
+        "status": "ok",
+        "runs_loaded": len(_DATASETS),
+        "database": database,
+    }
