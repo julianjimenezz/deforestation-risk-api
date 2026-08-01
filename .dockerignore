@@ -1,0 +1,22 @@
+# Everything here is excluded from the build context -- what Docker packages up
+# and sends to the daemon before building. Without this file that is 5.45 GB of
+# rasters on every build, to copy two Python files and 505 KB of classes.
+
+data/**
+# The classified rasters are what the API actually reads, and they are tiny.
+# They must be inside the image: a deployed container has no host disk to
+# mount them from, unlike docker-compose locally.
+!data/gold/clases_riesgo_*_bosque_*.tif
+
+models/**
+
+.git/
+.github/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+
+tests/
+.env
+*.md

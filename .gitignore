@@ -1,5 +1,16 @@
 # Datos: 5.5 GB. Nunca van al repositorio.
-data/
+#
+# Excepcion: los 5 rasters de clases (505 KB en total) si suben. Son los unicos
+# que lee la API, y tienen que viajar dentro de la imagen: un contenedor
+# desplegado no tiene disco del host donde montarlos, a diferencia de compose.
+#
+# Git no permite reincluir un archivo si su carpeta padre esta excluida, asi que
+# se excluye el contenido (data/*) en vez de la carpeta (data/).
+data/*
+!data/gold/
+data/gold/*
+!data/gold/clases_riesgo_*_bosque_*.tif
+
 models/
 
 # Notas personales, no van al repo publico.
