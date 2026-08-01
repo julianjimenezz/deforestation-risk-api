@@ -9,6 +9,26 @@ jobs:
   test:
     name: Lint and test
     runs-on: ubuntu-latest
+
+    # The SQL path had no coverage until three bugs surfaced by running it, so
+    # a real PostGIS runs here. No init script is mounted on purpose: this is
+    # the managed-database shape (Neon, RDS), where the schema and the missing
+    # EPSG:9377 have to be seeded by ensure_schema() rather than by db/init.
+    services:
+      postgis:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: risk
+          POSTGRES_USER: risk
+          POSTGRES_PASSWORD: devonly
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U risk -d risk"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
     steps:
       - uses: actions/checkout@v4
 
@@ -23,9 +43,12 @@ jobs:
       - name: Lint
         run: ruff check .
 
-      # The suite builds its own rasters, so it needs none of the 5.7 GB of
-      # gitignored data -- which is what lets it run here at all.
+      # The raster suite builds its own fixtures, so it needs none of the
+      # 5.7 GB of gitignored data -- which is what lets it run here at all.
+      # TEST_DATABASE_URL additionally unskips the PostGIS integration tests.
       - name: Test
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://risk:devonly@localhost:5432/risk
         run: pytest
 
   image:
@@ -45,3 +68,37 @@ jobs:
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  smoke:
+    name: Container starts and serves
+    runs-on: ubuntu-latest
+
+    # `docker build` proves the image assembles; it never runs it. A missing
+    # system library only surfaces at import time -- libexpat was absent from
+    # the slim base and rasterio failed on the first line of api.py, with a
+    # green build. This job boots the stack and asks it a question.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the stack
+        run: docker compose up -d --build
+
+      - name: Wait for the API to answer
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:8000/health; then
+              echo "" && echo "API healthy after ${attempt} attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API did not become healthy in 60s"
+          exit 1
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
